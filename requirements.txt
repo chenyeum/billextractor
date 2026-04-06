@@ -1,0 +1,8 @@
+streamlit
+pandas
+python-dotenv
+httpx
+langchain
+langchain_openai
+regex
+pypdf
