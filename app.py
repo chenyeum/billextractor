@@ -12,12 +12,6 @@ def main():
         accept_multiple_files=True
     )
 
-    # Checkbox to enable/disable auto-renaming
-    rename_enabled = st.checkbox(
-        "Enable automatic PDF renaming (YYYY-MM.pdf)",
-        value=False
-    )
-
     # Process button
     if st.button("Process Files"):
         if not pdf_files:
@@ -25,7 +19,7 @@ def main():
             return
 
         # Call helpers.py to process files
-        df = create_docs(pdf_files, rename_enabled)
+        df = create_docs(pdf_files)
 
         st.success("Processing complete!")
         st.dataframe(df)

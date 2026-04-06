@@ -1,4 +1,3 @@
-import os
 import re
 from io import BytesIO
 from datetime import datetime
@@ -45,6 +44,11 @@ def _find_account_name(text: str) -> str:
     """
     Extract the account name (usually an uppercase entity name).
     """
+    # New format: "Name:\n<name>"
+    match = re.search(r"Name:\s*\n\s*([^\n]+)", text)
+    if match:
+        return match.group(1).strip()
+
     match = re.search(r"(?m)^([A-Z0-9 ].*(?:LLC|INC|CORP))$", text)
     if match:
         return match.group(1).strip()
@@ -56,8 +60,15 @@ def _find_account_name(text: str) -> str:
 
 def _find_service_address(text: str) -> str:
     """
-    Extract service address, e.g. "Service: 164 NE 9TH ST".
+    Extract service address.
+    Supports original format ("Service: 164 NE 9TH ST") and
+    new format ("Service Address:\n 350 NE 2ND AVE").
     """
+    # New format: address on the next line
+    match = re.search(r"Service Address:\s*\n\s*([^\n]+)", text)
+    if match:
+        return match.group(1).strip()
+    # Original format: address on the same line
     match = re.search(r"Service:\s*([^\n]+)", text)
     return match.group(1).strip() if match else ""
 
@@ -100,21 +111,40 @@ def _find_all_meter_gallons(text: str) -> int:
     """
     Extract gallons from all meters in the bill.
     Automatically deduplicates rows to avoid double counting.
-    """
 
-    pattern = re.compile(
-        r"(\d{2}/\d{2}/\d{2})\s+"     # From date
-        r"(\d{2}/\d{2}/\d{2})\s+"     # To date
-        r"(\d+)\s+"                   # Meter number
-        r"(\d+)\s+"                   # Days
-        r"(\d+)\s+"                   # Prior reading
-        r"(\d+)\s+"                   # Current reading
-        r"(\d+)\s+"                   # CCF
-        r"(\d+)"                      # Gallons
-    )
+    Supports:
+    - Original format: all meter values on a single line
+    - New format: each meter value on its own line (readings may have "Est" suffix)
+    """
 
     seen = set()
     total = 0
+
+    if "Service Address:" in text:
+        # New format: values split across lines, after the "in Gallons" header
+        pattern = re.compile(
+            r"in Gallons\n"
+            r"(\d{2}/\d{2}/\d{2})\n"   # From date
+            r"(\d{2}/\d{2}/\d{2})\n"   # To date
+            r"(\d+)\n"                  # Meter number
+            r"(\d+)\n"                  # Days
+            r"(\d+)[^\n]*\n"            # Prior reading (may have "Est" etc.)
+            r"(\d+)[^\n]*\n"            # Current reading
+            r"(\d+)[^\n]*\n"            # CCF
+            r"(\d+)"                    # Gallons
+        )
+    else:
+        # Original format: all values on one line separated by whitespace
+        pattern = re.compile(
+            r"(\d{2}/\d{2}/\d{2})\s+"     # From date
+            r"(\d{2}/\d{2}/\d{2})\s+"     # To date
+            r"(\d+)\s+"                   # Meter number
+            r"(\d+)\s+"                   # Days
+            r"(\d+)\s+"                   # Prior reading
+            r"(\d+)\s+"                   # Current reading
+            r"(\d+)\s+"                   # CCF
+            r"(\d+)"                      # Gallons
+        )
 
     for m in pattern.finditer(text):
         key = (m.group(1), m.group(2), m.group(3), m.group(7), m.group(8))
@@ -202,65 +232,10 @@ def parse_bill_text(text: str) -> dict:
 
 
 # ============================================================
-# OPTIONAL AUTO-RENAME (LOCAL + UPLOADEDFILE SUPPORTED)
-# ============================================================
-
-def rename_pdf_file(pdf_input, month_year: str):
-    """
-    Rename a PDF file based on the extracted Month/Year (MM/YYYY -> YYYY-MM.pdf).
-
-    Supports:
-    - Local file paths (rename in place)
-    - Streamlit UploadedFile (saved into ./renamed_pdfs/)
-    """
-
-    if not month_year:
-        return pdf_input
-
-    mm, yyyy = month_year.split("/")
-    new_filename = f"{yyyy}-{mm}.pdf"
-
-    # Case 1: Local file path (string)
-    if isinstance(pdf_input, str):
-        folder = os.path.dirname(pdf_input)
-        new_path = os.path.join(folder, new_filename)
-
-        base, ext = os.path.splitext(new_filename)
-        counter = 1
-        while os.path.exists(new_path):
-            new_path = os.path.join(folder, f"{base}_{counter}{ext}")
-            counter += 1
-
-        try:
-            os.rename(pdf_input, new_path)
-            return new_path
-        except Exception:
-            return pdf_input
-
-    # Case 2: UploadedFile (Streamlit)
-    folder = "./renamed_pdfs"
-    os.makedirs(folder, exist_ok=True)
-
-    new_path = os.path.join(folder, new_filename)
-
-    base, ext = os.path.splitext(new_filename)
-    counter = 1
-    while os.path.exists(new_path):
-        new_path = os.path.join(folder, f"{base}_{counter}{ext}")
-        counter += 1
-
-    with open(new_path, "wb") as f:
-        f.write(pdf_input.getbuffer())
-
-    return new_path
-
-
-
-# ============================================================
 # MAIN: PROCESS MULTIPLE PDF FILES
 # ============================================================
 
-def create_docs(user_pdf_list, rename_enabled=False):
+def create_docs(user_pdf_list):
     """
     Process multiple PDF files and produce a DataFrame.
 
@@ -268,8 +243,6 @@ def create_docs(user_pdf_list, rename_enabled=False):
     ----------
     user_pdf_list : list
         List of PDF file paths or UploadedFile objects.
-    rename_enabled : bool
-        If True, rename files based on extracted Month/Year.
 
     Returns
     -------
@@ -282,14 +255,6 @@ def create_docs(user_pdf_list, rename_enabled=False):
     for pdf in user_pdf_list:
         text = get_pdf_text(pdf)
         row = parse_bill_text(text)
-
-        # Optional auto-renaming
-        if rename_enabled:
-            renamed_path = rename_pdf_file(pdf, row["Month/Year"])
-        else:
-            renamed_path = pdf if isinstance(pdf, str) else "Not renamed"
-
-        row["Renamed File"] = renamed_path
         rows.append(row)
 
     df = pd.DataFrame(rows)
